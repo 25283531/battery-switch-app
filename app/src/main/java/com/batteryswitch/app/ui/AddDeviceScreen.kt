@@ -35,6 +35,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,9 +53,11 @@ import com.batteryswitch.app.ble.BleScanner
 import com.batteryswitch.app.ble.BleUuids
 import com.batteryswitch.app.ble.FoundDevice
 import com.batteryswitch.app.ble.bluetoothAdapter
+import com.batteryswitch.app.data.AccountStore
 import com.batteryswitch.app.data.DeviceStore
 import com.batteryswitch.app.model.JsonParse
 import com.batteryswitch.app.model.SavedDevice
+import com.batteryswitch.app.net.CloudClient
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -65,6 +68,7 @@ private enum class AddStep { SCAN, CONNECTING, FORM, PROVISIONING, DONE }
 @Composable
 fun AddDeviceScreen(
     store: DeviceStore,
+    account: AccountStore,
     ble: BleConnection,
     onBack: () -> Unit,
     onDone: (SavedDevice) -> Unit
@@ -92,6 +96,11 @@ fun AddDeviceScreen(
 
     var provisionStatus by remember { mutableStateOf("") }
     var savedDevice by remember { mutableStateOf<SavedDevice?>(null) }
+    var cloudDeviceId by remember { mutableStateOf("") }
+    var cloudSecret by remember { mutableStateOf("") }
+    var claiming by remember { mutableStateOf(false) }
+    var claimMessage by remember { mutableStateOf<String?>(null) }
+    val token by account.token.collectAsState(initial = null)
 
     fun startScan() {
         error = null
@@ -194,6 +203,8 @@ fun AddDeviceScreen(
                     try {
                         val info = JsonParse.info(infoJson)
                         if (info.mac.isNotBlank()) mac = info.mac
+                        if (info.deviceId.isNotBlank()) cloudDeviceId = info.deviceId
+                        if (info.deviceSecret.isNotBlank()) cloudSecret = info.deviceSecret
                         if (info.wifi && info.ip.isNotBlank()) {
                             ip = info.ip
                             break
@@ -398,6 +409,44 @@ fun AddDeviceScreen(
                 AddStep.DONE -> {
                     SectionCard(title = "添加完成") {
                         Text(provisionStatus)
+                    }
+                    claimMessage?.let {
+                        Text(
+                            it,
+                            color = if (it.startsWith("已绑定")) WarmPrimary else DangerRed
+                        )
+                    }
+                    if (!token.isNullOrBlank() && cloudDeviceId.isNotBlank() &&
+                        cloudSecret.isNotBlank() &&
+                        savedDevice?.deviceId.isNullOrBlank()
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                claiming = true
+                                scope.launch {
+                                    try {
+                                        CloudClient.claim(
+                                            token!!, cloudDeviceId, cloudSecret,
+                                            deviceName.trim().ifBlank { "battery-switch" }
+                                        )
+                                        savedDevice?.let { saved ->
+                                            val updated = saved.copy(deviceId = cloudDeviceId)
+                                            store.upsert(updated)
+                                            savedDevice = updated
+                                        }
+                                        claimMessage = "已绑定到云端账号，不在家里也能远程查看。"
+                                    } catch (e: Exception) {
+                                        claimMessage = "绑定失败：${e.message ?: "网络错误"}"
+                                    } finally {
+                                        claiming = false
+                                    }
+                                }
+                            },
+                            enabled = !claiming,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (claiming) "绑定中…" else "绑定到云端账号（远程查看）")
+                        }
                     }
                     Button(
                         onClick = { savedDevice?.let(onDone) ?: onBack() },

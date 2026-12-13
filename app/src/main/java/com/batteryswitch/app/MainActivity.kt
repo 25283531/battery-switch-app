@@ -16,8 +16,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.batteryswitch.app.ble.BleConnection
+import com.batteryswitch.app.data.AccountStore
 import com.batteryswitch.app.data.DeviceStore
 import com.batteryswitch.app.model.SavedDevice
+import com.batteryswitch.app.ui.AccountScreen
 import com.batteryswitch.app.ui.AddDeviceScreen
 import com.batteryswitch.app.ui.DashboardScreen
 import com.batteryswitch.app.ui.DeviceListScreen
@@ -29,6 +31,7 @@ import com.batteryswitch.app.ui.WarmPrimary
 private sealed interface Screen {
     data object DeviceList : Screen
     data object AddDevice : Screen
+    data object Account : Screen
     data class Dashboard(val device: SavedDevice) : Screen
     data class Settings(val device: SavedDevice) : Screen
 }
@@ -64,6 +67,7 @@ private fun BatterySwitchTheme(content: @Composable () -> Unit) {
 private fun AppRoot() {
     val context = LocalContext.current
     val store = remember { DeviceStore(context.applicationContext) }
+    val account = remember { AccountStore(context.applicationContext) }
     val ble = remember { BleConnection(context.applicationContext) }
     var screen by remember { mutableStateOf<Screen>(Screen.DeviceList) }
 
@@ -77,11 +81,18 @@ private fun AppRoot() {
     when (val s = screen) {
         Screen.DeviceList -> DeviceListScreen(
             store = store,
+            account = account,
             onAdd = { screen = Screen.AddDevice },
+            onAccount = { screen = Screen.Account },
             onOpen = { screen = Screen.Dashboard(it) }
+        )
+        Screen.Account -> AccountScreen(
+            account = account,
+            onBack = { screen = Screen.DeviceList }
         )
         Screen.AddDevice -> AddDeviceScreen(
             store = store,
+            account = account,
             ble = ble,
             onBack = { screen = Screen.DeviceList },
             onDone = { screen = Screen.Dashboard(it) }
@@ -89,6 +100,7 @@ private fun AppRoot() {
         is Screen.Dashboard -> DashboardScreen(
             device = s.device,
             store = store,
+            account = account,
             ble = ble,
             onBack = { screen = Screen.DeviceList },
             onSettings = { screen = Screen.Settings(s.device) }
@@ -96,6 +108,7 @@ private fun AppRoot() {
         is Screen.Settings -> SettingsScreen(
             device = s.device,
             store = store,
+            account = account,
             ble = ble,
             onBack = { screen = Screen.Dashboard(s.device) }
         )

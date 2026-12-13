@@ -33,7 +33,13 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --stacktrace
+        run: |
+          for attempt in 1 2 3; do
+            ./gradlew assembleRelease --stacktrace && break
+            echo "Build attempt $attempt failed, retrying in 60s (Maven Central 429 等临时故障)..."
+            sleep 60
+            if [ "$attempt" = "3" ]; then exit 1; fi
+          done
 
       - name: Rename APK
         run: |

@@ -8,23 +8,44 @@ data class SavedDevice(
     val name: String,
     val mac: String,
     val ip: String,
-    val bleName: String
+    val bleName: String,
+    val deviceId: String = ""   // 云端设备 ID，绑定后写入；空=未绑定
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("name", name)
         .put("mac", mac)
         .put("ip", ip)
         .put("bleName", bleName)
+        .put("deviceId", deviceId)
 
     companion object {
         fun fromJson(o: JSONObject): SavedDevice = SavedDevice(
             name = o.optString("name", "电池切换板"),
             mac = o.optString("mac", ""),
             ip = o.optString("ip", ""),
-            bleName = o.optString("bleName", "")
+            bleName = o.optString("bleName", ""),
+            deviceId = o.optString("deviceId", "")
         )
     }
 }
+
+/** 云端账号下的设备 */
+data class CloudDevice(
+    val id: String,
+    val name: String,
+    val online: Boolean,
+    val lastSeen: String,
+    val summary: String
+)
+
+/** 云端历史电量（按天） */
+data class HistoryDay(
+    val date: String,
+    val solarWh: Double,
+    val loadWh: Double,
+    val adapterWh: Double,
+    val batteryWh: Double
+)
 
 /** 一段时间的电量统计（局域网完整状态里才有） */
 data class EnergyPeriod(
@@ -51,7 +72,9 @@ data class DeviceState(
     val loadTodayWh: Double? = null,
     val scrap: List<Boolean> = emptyList(),
     val strikes: List<Int> = emptyList(),
-    val energy: List<EnergyPeriod> = emptyList()
+    val energy: List<EnergyPeriod> = emptyList(),
+    val deviceId: String = "",
+    val deviceSecret: String = ""
 )
 
 data class DeviceInfo(
@@ -60,7 +83,9 @@ data class DeviceInfo(
     val ip: String = "",
     val wifi: Boolean = false,
     val ssid: String = "",
-    val name: String = ""
+    val name: String = "",
+    val deviceId: String = "",
+    val deviceSecret: String = ""
 )
 
 data class DeviceSettings(
@@ -118,7 +143,9 @@ object JsonParse {
                 ?: periodWh(o, "day", "load"),
             scrap = if (scrap.isNotEmpty()) scrap else scrapFromHealth,
             strikes = strikes,
-            energy = energyPeriods(o)
+            energy = energyPeriods(o),
+            deviceId = o.optString("device_id", ""),
+            deviceSecret = o.optString("device_secret", "")
         )
     }
 
@@ -130,7 +157,9 @@ object JsonParse {
             ip = o.optString("ip", ""),
             wifi = o.optBoolean("wifi", false),
             ssid = o.optString("ssid", ""),
-            name = o.optString("name", "")
+            name = o.optString("name", ""),
+            deviceId = o.optString("device_id", ""),
+            deviceSecret = o.optString("device_secret", "")
         )
     }
 

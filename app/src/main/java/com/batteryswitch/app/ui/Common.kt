@@ -118,3 +118,17 @@ fun modeText(mode: String): String = when (mode.lowercase()) {
     "" -> "未知"
     else -> mode
 }
+
+/** last_seen 可能是 ISO 时间或时间戳，尽量格式化成本地时间 */
+fun formatLastSeen(raw: String): String {
+    if (raw.isBlank()) return ""
+    return try {
+        val millis = raw.toLongOrNull()?.let { if (it < 10_000_000_000L) it * 1000 else it }
+            ?: java.time.Instant.parse(raw).toEpochMilli()
+        val dt = java.time.Instant.ofEpochMilli(millis)
+            .atZone(java.time.ZoneId.systemDefault())
+        dt.format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+    } catch (e: Exception) {
+        raw
+    }
+}

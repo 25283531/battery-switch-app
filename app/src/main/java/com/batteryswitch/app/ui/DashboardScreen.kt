@@ -49,18 +49,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.batteryswitch.app.ble.BleConnection
 import com.batteryswitch.app.ble.BleUuids
+import com.batteryswitch.app.data.AccountStore
 import com.batteryswitch.app.data.DeviceStore
 import com.batteryswitch.app.model.DeviceState
+import com.batteryswitch.app.model.HistoryDay
 import com.batteryswitch.app.model.JsonParse
 import com.batteryswitch.app.model.SavedDevice
+import com.batteryswitch.app.net.CloudClient
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     device: SavedDevice,
     store: DeviceStore,
+    account: AccountStore,
     ble: BleConnection,
     onBack: () -> Unit,
     onSettings: () -> Unit
@@ -74,6 +79,13 @@ fun DashboardScreen(
     var message by remember { mutableStateOf<String?>(null) }
     val bleConnected by ble.connected.collectAsState()
     val bleStateJson by ble.stateJson.collectAsState()
+    val token by account.token.collectAsState(initial = null)
+    var cloudLastSeen by remember { mutableStateOf("") }
+    var cloudOnline by remember { mutableStateOf<Boolean?>(null) }
+    var history by remember { mutableStateOf<List<HistoryDay>>(emptyList()) }
+    var knownDeviceId by remember { mutableStateOf(device.deviceId) }
+    var knownSecret by remember { mutableStateOf("") }
+    var claiming by remember { mutableStateOf(false) }
 
     // 局域网优先：每 3 秒拉一次完整状态
     LaunchedEffect(device) {
@@ -81,22 +93,61 @@ fun DashboardScreen(
             val result = lanGetState(device)
             if (result != null) {
                 try {
-                    state = JsonParse.state(result.second)
+                    val parsed = JsonParse.state(result.second)
+                    state = parsed
                     source = "局域网"
                     lanOk = true
                     message = null
+                    if (parsed.deviceId.isNotBlank()) knownDeviceId = parsed.deviceId
+                    if (parsed.deviceSecret.isNotBlank()) knownSecret = parsed.deviceSecret
                 } catch (e: Exception) {
                     message = "设备返回的数据看不懂，请确认固件版本。"
                 }
             } else {
                 lanOk = false
-                if (!bleConnected) {
+                if (!bleConnected && (token.isNullOrBlank() || knownDeviceId.isBlank())) {
                     source = "未连接"
                     message = "局域网连不上设备（手机和设备要在同一个 WiFi 下）。" +
-                        "靠近设备后可以点下面按钮用蓝牙查看。"
+                        "靠近设备后可以点下面按钮用蓝牙查看；" +
+                        "登录云端账号并绑定设备后，不在家里也能远程查看。"
                 }
             }
             delay(3000)
+        }
+    }
+
+    // 云端兜底：局域网不通时每 15 秒拉一次云端状态
+    LaunchedEffect(device, token, lanOk) {
+        val t = token
+        if (t.isNullOrBlank() || knownDeviceId.isBlank()) return@LaunchedEffect
+        while (!lanOk) {
+            try {
+                val raw = CloudClient.deviceState(t, knownDeviceId)
+                val root = JSONObject(raw)
+                val stateObj = root.optJSONObject("state") ?: root
+                state = JsonParse.state(stateObj)
+                source = "云端"
+                cloudLastSeen = root.optString("last_seen", "")
+                cloudOnline = if (root.has("online")) root.optBoolean("online") else null
+                message = null
+            } catch (e: Exception) {
+                if (state == null) {
+                    message = "云端也连不上：${e.message ?: "网络错误"}"
+                }
+            }
+            delay(15_000)
+        }
+    }
+
+    // 云端历史电量（图表）
+    LaunchedEffect(device, token) {
+        val t = token
+        if (!t.isNullOrBlank() && knownDeviceId.isNotBlank()) {
+            try {
+                history = CloudClient.history(t, knownDeviceId, 30)
+            } catch (e: Exception) {
+                // 历史拉取失败不打扰主状态显示
+            }
         }
     }
 
@@ -137,8 +188,10 @@ fun DashboardScreen(
                 ble.read(BleUuids.INFO)?.let { json ->
                     try {
                         val info = JsonParse.info(json)
+                        if (info.deviceId.isNotBlank()) knownDeviceId = info.deviceId
+                        if (info.deviceSecret.isNotBlank()) knownSecret = info.deviceSecret
                         if (info.ip.isNotBlank() && info.ip != device.ip) {
-                            store.upsert(device.copy(ip = info.ip))
+                            store.upsert(device.copy(ip = info.ip, deviceId = knownDeviceId))
                         }
                     } catch (e: Exception) {
                         // 忽略
@@ -155,6 +208,25 @@ fun DashboardScreen(
     ) { result ->
         if (result.values.all { it }) connectBle()
         else message = "需要蓝牙权限才能连接设备，请在系统设置里允许后重试。"
+    }
+
+    fun claimToCloud() {
+        val t = token ?: return
+        claiming = true
+        scope.launch {
+            try {
+                CloudClient.claim(
+                    t, knownDeviceId, knownSecret,
+                    device.name.ifBlank { "battery-switch" }
+                )
+                store.upsert(device.copy(deviceId = knownDeviceId))
+                message = "已绑定到云端账号，不在家里也能远程查看和设置。"
+            } catch (e: Exception) {
+                message = "绑定失败：${e.message ?: "网络错误"}"
+            } finally {
+                claiming = false
+            }
+        }
     }
 
     Scaffold(
@@ -196,7 +268,31 @@ fun DashboardScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            message?.let { Text(it, color = DangerRed) }
+            message?.let {
+                Text(
+                    it,
+                    color = if (it.startsWith("已绑定")) WarmPrimary else DangerRed
+                )
+            }
+
+            if (source == "云端") {
+                SectionCard(title = if (cloudOnline == false) "设备离线" else "云端数据") {
+                    Text(
+                        buildString {
+                            append("数据更新时间：")
+                            append(
+                                if (cloudLastSeen.isBlank()) "未知"
+                                else formatLastSeen(cloudLastSeen)
+                            )
+                            if (cloudOnline == false) {
+                                append("\n设备已有一段时间没上报了，下面是最后一次的数据。" +
+                                    "请检查设备是否通电、家里网络是否正常。")
+                            }
+                        },
+                        color = if (cloudOnline == false) DangerRed else Color.Gray
+                    )
+                }
+            }
 
             val s = state
             if (s == null) {
@@ -293,6 +389,32 @@ fun DashboardScreen(
                             color = Color.Gray
                         )
                     }
+                }
+            }
+
+            // 云端历史图表
+            if (history.isNotEmpty()) {
+                SectionCard(title = "历史电量（云端）") {
+                    HistoryChart(history)
+                }
+            }
+
+            // 绑定云端
+            if (!token.isNullOrBlank() && device.deviceId.isBlank() &&
+                knownDeviceId.isNotBlank() && knownSecret.isNotBlank()
+            ) {
+                Button(
+                    onClick = { claimToCloud() },
+                    enabled = !claiming,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = WarmPrimary)
+                ) {
+                    Text(
+                        if (claiming) "绑定中…" else "绑定到云端账号（远程查看）",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
 

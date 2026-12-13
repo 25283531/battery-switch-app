@@ -47,10 +47,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.batteryswitch.app.ble.BleConnection
 import com.batteryswitch.app.ble.BleUuids
+import com.batteryswitch.app.data.AccountStore
 import com.batteryswitch.app.data.DeviceStore
 import com.batteryswitch.app.model.DeviceSettings
 import com.batteryswitch.app.model.JsonParse
 import com.batteryswitch.app.model.SavedDevice
+import com.batteryswitch.app.net.CloudClient
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -59,12 +61,15 @@ import org.json.JSONObject
 fun SettingsScreen(
     device: SavedDevice,
     store: DeviceStore,
+    account: AccountStore,
     ble: BleConnection,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val bleConnected by ble.connected.collectAsState()
+    val token by account.token.collectAsState(initial = null)
+    val cloudAvailable = !token.isNullOrBlank() && device.deviceId.isNotBlank()
 
     var loading by remember { mutableStateOf(true) }
     var loaded by remember { mutableStateOf(false) }
@@ -136,8 +141,18 @@ fun SettingsScreen(
             }
         }
         loading = false
-        message = "连不上设备：手机和设备要在同一个 WiFi 下；" +
-            "或者靠近设备，点下面按钮用蓝牙连接后再改设置。"
+        if (cloudAvailable) {
+            // 云端只能下发设置、读不到当前值：用默认值填表，保存后设备约 20 秒内生效
+            applySettings(DeviceSettings(deviceName = device.name))
+            channel = "云端"
+            loaded = true
+            message = "当前通过云端连接，读不到设备现在的设置，下面是默认值。" +
+                "改好保存后，设备约 20 秒内生效。"
+        } else {
+            message = "连不上设备：手机和设备要在同一个 WiFi 下；" +
+                "或者靠近设备，点下面按钮用蓝牙连接后再改设置。" +
+                "登录云端账号并绑定设备后也能远程改。"
+        }
     }
 
     LaunchedEffect(device) { load() }
@@ -219,21 +234,32 @@ fun SettingsScreen(
         if (mqttPass.isNotEmpty()) json.put("mqtt_pass", mqttPass)
 
         var ok = lanPostSettings(device, json.toString())
+        var viaCloud = false
         if (!ok && bleConnected) {
             ok = ble.write(BleUuids.SETTINGS, json.toString())
         }
+        if (!ok && cloudAvailable) {
+            ok = try {
+                CloudClient.postSettings(token!!, device.deviceId, json.toString())
+                viaCloud = true
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
         saving = false
         if (ok) {
-            message = "设置已保存。"
+            message = if (viaCloud) "设置已发送到云端，设备约 20 秒内生效。"
+            else "设置已保存。"
             mqttPass = ""
             // 设备改名后同步本地列表
             val newName = deviceName.trim()
             if (newName.isNotBlank() && newName != device.name) {
                 store.upsert(device.copy(name = newName))
             }
-            load()
+            if (!viaCloud) load()
         } else {
-            message = "保存失败：设备连不上，请确认在同一 WiFi 下或蓝牙已连接。"
+            message = "保存失败：设备连不上，请确认在同一 WiFi 下、蓝牙已连接或云端已绑定。"
         }
     }
 
@@ -252,9 +278,23 @@ fun SettingsScreen(
     fun sendCmd(json: JSONObject, successText: String) {
         scope.launch {
             var ok = lanPostCmd(device, json.toString())
+            var viaCloud = false
             if (!ok && bleConnected) ok = ble.write(BleUuids.COMMAND, json.toString())
-            message = if (ok) successText else "发送失败：设备连不上。"
-            if (ok) load()
+            if (!ok && cloudAvailable) {
+                ok = try {
+                    CloudClient.postCmd(token!!, device.deviceId, json.toString())
+                    viaCloud = true
+                    true
+                } catch (e: Exception) {
+                    false
+                }
+            }
+            message = when {
+                ok && viaCloud -> "指令已发送到云端，设备约 20 秒内执行。"
+                ok -> successText
+                else -> "发送失败：设备连不上。"
+            }
+            if (ok && !viaCloud) load()
         }
     }
 
@@ -294,7 +334,9 @@ fun SettingsScreen(
             message?.let {
                 Text(
                     it,
-                    color = if (it.contains("已保存") || it.contains("已发送")) WarmPrimary
+                    color = if (it.contains("已保存") || it.contains("已发送") ||
+                        it.contains("已清除") || it.contains("云端连接")
+                    ) WarmPrimary
                     else DangerRed
                 )
             }
