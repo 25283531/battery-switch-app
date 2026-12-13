@@ -20,11 +20,46 @@ object CloudClient {
 
     class CloudException(message: String, val httpCode: Int = 0) : RuntimeException(message)
 
-    suspend fun register(email: String, password: String): String {
+    /**
+     * 注册：后端发 6 位邮箱验证码，返回 null 表示需要输验证码；
+     * 若后端直接返回 token（无验证模式）则返回 token。
+     */
+    suspend fun register(email: String, password: String): String? {
         val body = JSONObject().put("email", email).put("password", password)
-        val resp = request("POST", "/api/auth/register", body.toString(), null)
+        val resp = JSONObject(request("POST", "/api/auth/register", body.toString(), null))
+        val token = resp.optString("token", "")
+        return token.ifBlank { null }
+    }
+
+    /** 输邮箱验证码完成注册/验证，成功返回 token（即已登录） */
+    suspend fun verify(email: String, code: String): String {
+        val body = JSONObject().put("email", email).put("code", code)
+        val resp = request("POST", "/api/auth/verify", body.toString(), null)
         return JSONObject(resp).optString("token", "")
-            .ifBlank { throw CloudException("注册成功但服务器没返回登录凭证，请直接登录。") }
+            .ifBlank { throw CloudException("验证成功但服务器没返回登录凭证，请直接登录。") }
+    }
+
+    /** 重发验证码（60 秒冷却） */
+    suspend fun resend(email: String) {
+        val body = JSONObject().put("email", email)
+        request("POST", "/api/auth/resend", body.toString(), null)
+    }
+
+    /** 忘记密码：发重置验证码（账号不存在也返回成功，防枚举） */
+    suspend fun forgot(email: String) {
+        val body = JSONObject().put("email", email)
+        request("POST", "/api/auth/forgot", body.toString(), null)
+    }
+
+    /** 用重置验证码设新密码，成功返回 token（即已登录） */
+    suspend fun reset(email: String, code: String, newPassword: String): String {
+        val body = JSONObject()
+            .put("email", email)
+            .put("code", code)
+            .put("new_password", newPassword)
+        val resp = request("POST", "/api/auth/reset", body.toString(), null)
+        return JSONObject(resp).optString("token", "")
+            .ifBlank { throw CloudException("密码已重置，请用新密码登录。") }
     }
 
     suspend fun login(email: String, password: String): String {
@@ -145,6 +180,8 @@ object CloudClient {
             }
             throw CloudException(
                 when {
+                    serverMsg == "email_not_verified" || code == 403 ->
+                        "这个邮箱还没完成验证，请输入邮箱收到的 6 位验证码。"
                     serverMsg.isNotBlank() -> serverMsg
                     code == 401 -> "登录已过期，请重新登录。"
                     code == 404 -> "云端没有这台设备，可能已被解绑。"
