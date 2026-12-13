@@ -307,7 +307,7 @@ fun SettingsScreen(
                         Text("设备设置", fontWeight = FontWeight.Bold)
                         if (channel.isNotEmpty()) {
                             Text(
-                                "通过$channel连接",
+                                "通过${channel}连接",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.Gray
                             )
